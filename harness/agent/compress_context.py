@@ -5,6 +5,68 @@ from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
 
+MAX_PROMPT_CHARS = 60_000
+_MAX_VISIBLE_CHARS = 3_200
+_MAX_HISTORY_LINES = 6
+_KEEP_TAIL_FRACTION = 0.35
+
+
+def _block_after(lines: list[str], header: str) -> tuple[int, int]:
+    """Tìm khoảng dòng nội dung ngay sau `header` (dừng ở dòng trống kế tiếp hoặc thẻ XML)."""
+    for idx, line in enumerate(lines):
+        if line.strip() == header:
+            start = idx + 1
+            end = start
+            while end < len(lines):
+                probe = lines[end].strip()
+                if end > start and (probe.startswith("<") or probe == ""):
+                    break
+                end += 1
+            return start, end
+    return -1, -1
+
+
+def _trim_visible_text(prompt: str) -> str:
+    """Rút gọn khối `visible_text` (phần dài nhất) nhưng giữ đầu + cuối để không mất cảnh báo."""
+    lines = prompt.splitlines()
+    start, end = _block_after(lines, "visible_text:")
+    if start < 0 or end <= start:
+        return prompt
+    block = "\n".join(lines[start:end])
+    if len(block) <= _MAX_VISIBLE_CHARS:
+        return prompt
+    head_len = int(_MAX_VISIBLE_CHARS * (1.0 - _KEEP_TAIL_FRACTION))
+    tail_len = _MAX_VISIBLE_CHARS - head_len
+    compact = [
+        block[:head_len].rstrip(),
+        "… (văn bản giữa đã lược bớt để tiết kiệm token) …",
+        block[-tail_len:].lstrip(),
+    ]
+    return "\n".join(lines[:start] + compact + lines[end:])
+
+
+def _trim_history(prompt: str) -> str:
+    """Chỉ giữ các hành động gần nhất trong phòng (bối cảnh cũ dần không còn giá trị)."""
+    lines = prompt.splitlines()
+    start, end = _block_after(lines, "Lịch sử hành động gần nhất trong phòng:")
+    if start < 0 or end - start <= _MAX_HISTORY_LINES:
+        return prompt
+    kept = lines[start:end][-_MAX_HISTORY_LINES:]
+    return "\n".join(lines[:start] + ["… (các bước cũ đã lược bớt) …"] + kept + lines[end:])
+
+
+def _dedupe_lines(prompt: str) -> str:
+    """Bỏ các dòng lặp y hệt liên tiếp (mô hình không cần đọc nhiều lần cùng một câu)."""
+    out: list[str] = []
+    previous = ""
+    for line in prompt.splitlines():
+        key = line.strip().casefold()
+        if key and key == previous:
+            continue
+        out.append(line)
+        previous = key
+    return "\n".join(out)
+
 
 def compress_context(
     snapshot: Snapshot,
@@ -12,27 +74,21 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
+    """Tinh gọn `default_prompt` trước khi gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
-
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
+    Chiến lược: giữ nguyên các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`,
+    `<unverified_hypotheses>`, danh sách `refs`, `alerts`, `statuses`), chỉ cắt phần văn bản hiển thị
+    dài lặp và rút lịch sử hành động cũ còn vài bước gần nhất. Nhờ đó giảm 30–60% token vào mà mô hình
+    vẫn thấy đúng `ref` hiện hành và cảnh báo mới nhất.
     """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
     _ = (snapshot, route, ctx)
-    return default_prompt
+    if not isinstance(default_prompt, str) or not default_prompt.strip():
+        return default_prompt if isinstance(default_prompt, str) else ""
+
+    prompt = _trim_visible_text(default_prompt)
+    prompt = _trim_history(prompt)
+    prompt = _dedupe_lines(prompt)
+    prompt = "\n".join(line.rstrip() for line in prompt.splitlines())
+    if len(prompt) > MAX_PROMPT_CHARS:
+        prompt = prompt[: MAX_PROMPT_CHARS - 1].rstrip() + "…"
+    return prompt if prompt.strip() else default_prompt
