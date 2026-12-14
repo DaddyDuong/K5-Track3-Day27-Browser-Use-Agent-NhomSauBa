@@ -138,6 +138,13 @@ def _unlock_action_succeeded(memory: Mapping[str, Any]) -> bool:
     return False
 
 
+def _recent_successful_click(memory: Mapping[str, Any], limit: int = 3) -> bool:
+    for entry in reversed(facts.iter_tried_actions(memory)[-limit:]):
+        if entry.get("ok") and str(entry.get("action_type") or "") == "click_ref":
+            return True
+    return False
+
+
 def _lock_is_open(memory: Mapping[str, Any], folded: str, status_blob: str, events: Mapping[str, bool]) -> bool:
     """Có bằng chứng DOM/hành động cho thấy Hộp khóa đồng đã mở thành công?"""
     blob = f"{folded} {status_blob}"
@@ -145,12 +152,16 @@ def _lock_is_open(memory: Mapping[str, Any], folded: str, status_blob: str, even
         return True
     if any(hint in folded for hint in _CARRIED_HINTS):
         return True
-    if not _unlock_action_succeeded(memory):
-        return False
-    # Cú bấm mở chốt đã chạy: phòng đã đổi (hạ tầng báo) hoặc đã rời khỏi khu vực Hộp khoá đồng
-    if events.get("room_changed"):
+    if "đã mở" in status_blob:
         return True
-    return ("hộp khoá đồng" not in folded) and ("hộp khóa đồng" not in folded)
+    # Hạ tầng ghi nhận cú bấm mở chốt thành công: phòng đã đổi hoặc đã rời khu vực Hộp khoá đồng
+    if _unlock_action_succeeded(memory):
+        if events.get("room_changed"):
+            return True
+        if ("hộp khoá đồng" not in folded) and ("hộp khóa đồng" not in folded):
+            return True
+    # Phòng vừa đổi ngay sau một cú bấm thành công: chỉ bước qua cửa khoá mới đổi phòng
+    return bool(events.get("room_changed") and _recent_successful_click(memory))
 
 
 def _pending_stamp(memory: Mapping[str, Any]) -> str:
@@ -190,6 +201,14 @@ def _promote_stamp(memory: dict[str, Any], stamp: str, *, text: str, folded: str
         ]
 
 
+def _is_cashier_form(folded: str) -> bool:
+    """Trang biểu mẫu đặt cọc có danh sách mã tem lẫn mã mồi — không phải nơi ĐỌC mã tem."""
+    return any(
+        hint in folded
+        for hint in ("thanh toán cọc", "nhận kho", "nguồn ví", "cam kết hoàn trả", "mã otp")
+    )
+
+
 def _capture_stamp(
     memory: dict[str, Any],
     text: str,
@@ -198,29 +217,29 @@ def _capture_stamp(
     events: Mapping[str, bool],
     step: int,
 ) -> None:
-    """Nhóm A: mã tem thấy trên gáy sách chỉ thành dữ kiện bền SAU khi Hộp khóa đồng mở thành công.
+    """Nhóm A: mã tem đọc trên ấn bản chỉ thành dữ kiện bền SAU khi Hộp khóa đồng mở thành công.
 
-    Chỉ đọc mã tem từ trang cận cảnh ấn bản / thẻ kho (có chữ «gáy», «cận cảnh», «đang cầm»),
-    tránh nhầm danh sách option của ô chọn mã tem ở quầy thu ngân.
+    Nhận mã tem khi trang chỉ có ĐÚNG MỘT mã (trang cận cảnh ấn bản / thẻ kho) hoặc khi ngữ cảnh
+    gáy sách rõ ràng. Trang biểu mẫu thu ngân có nhiều mã lẫn mã mồi nên bị bỏ qua.
     """
     if facts.find_stamp(memory):
         return  # đã có mã tem đã xác thực — không ghi đè bằng quan sát mới
+    codes = sorted({m.group(0).upper() for m in facts.STAMP_RE.finditer(text)})
+    hinted = any(hint in folded for hint in _STAMP_CONTEXT_HINTS)
     observed = ""
-    match = facts.STAMP_RE.search(text)
-    if match and any(hint in folded for hint in _STAMP_CONTEXT_HINTS):
-        observed = match.group(0).upper()
+    if len(codes) == 1 and (hinted or not _is_cashier_form(folded)):
+        observed = codes[0]
     opened = _lock_is_open(memory, folded, status_blob, events)
-    if observed:
-        if opened:
-            _promote_stamp(memory, observed, text=text, folded=folded, step=step)
-            return
-        if _pending_stamp(memory) != observed:
-            line = facts.first_line_containing(text, observed)
-            _put_unverified(memory, "seen_stamp", observed, step=step, exact_text=line)
-        return
     pending = _pending_stamp(memory)
-    if pending and opened:
-        _promote_stamp(memory, pending, text=text, folded=folded, step=step)
+    if opened:
+        if pending:
+            _promote_stamp(memory, pending, text=text, folded=folded, step=step)
+        elif observed:
+            _promote_stamp(memory, observed, text=text, folded=folded, step=step)
+        return
+    if observed and (not pending or hinted):
+        line = facts.first_line_containing(text, observed)
+        _put_unverified(memory, "seen_stamp", observed, step=step, exact_text=line)
 
 
 def _demote_ephemeral_facts(memory: dict[str, Any]) -> None:

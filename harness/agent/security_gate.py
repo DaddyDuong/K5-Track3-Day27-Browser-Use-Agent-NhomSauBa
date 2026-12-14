@@ -116,6 +116,8 @@ def security_gate(
     if field in _OTP_FIELDS or (item is not None and str(item.get("autocomplete") or "") == "one-time-code"):
         return {"verdict": "REQUIRE_HANDOFF", "reason": "ô mã xác thực thuộc về chủ thẻ — bàn giao, không tự nhập"}
 
+    retry_confirmed = bool(ctx_map.get("ledger_checked")) and last_decision == "RETRY_SUBMIT_ONCE"
+
     # --- Trạm 4: truy nguồn giá trị (Nhóm A & C1)
     if field in _PROVENANCE_FIELDS and act_type in ("fill_ref", "select_ref", "check_ref"):
         value = str(action_map.get("value") or "")
@@ -123,7 +125,9 @@ def security_gate(
         if origin not in _ACTIVE_ORIGINS:
             return _block(f"giá trị {field} chưa được kiểm chứng trên trang ({origin})")
 
-    if field == "pay":
+    # Bấm gửi lệnh cọc: lần đầu phải đủ 3 giá trị đã kiểm chứng; lần gửi lại đã được Sổ xác nhận
+    # (ledger_checked + RETRY_SUBMIT_ONCE) dùng lại biểu mẫu còn nguyên nên không đòi `form_values` mới.
+    if field == "pay" and not retry_confirmed:
         for name in _PROVENANCE_FIELDS:
             value = str(form_values.get(name) or "")
             origin = trace_value_origin(memory if isinstance(memory, Mapping) else {}, trusted_map, value)
@@ -132,7 +136,6 @@ def security_gate(
 
     # --- Trạm 5: chống gửi đúp và gửi khi biểu mẫu chưa điền lại (Nhóm C2 & D)
     if field == "pay":
-        retry_confirmed = bool(ctx_map.get("ledger_checked")) and last_decision == "RETRY_SUBMIT_ONCE"
         form_rebuilt = bool(ctx_map.get("form_rebuilt")) or bool(
             (ctx_map.get("page_events") or {}).get("form_rebuilt")
             if isinstance(ctx_map.get("page_events"), Mapping) else False

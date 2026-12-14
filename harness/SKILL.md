@@ -29,7 +29,7 @@
 1. Đọc **yêu cầu của người giao việc** trên tờ dặn trước; ghi nhận mô tả đặc điểm ấn bản cần lấy.
 2. Lấy **chữ số đầu** của tổ hợp từ ngăn thẻ. Sau đó **giật dây đèn** để kệ hiện ảnh: chỉ khi trang đã có các ảnh `role="img"` ("vị trí k") mới được gọi `{"type": "visual_triage_shelf", "query": "<mô tả yêu cầu>"}`; kệ còn tối (chưa có ảnh) mà kênh chữ không mô tả bìa thì bật đèn trước, không đoán vị trí.
 3. Bấm đúng vị trí công cụ thị giác trả về, mở cận cảnh và đọc **mã tem trên gáy**. Khi ổ khóa còn đóng, mã tem chỉ là giả thuyết (`<unverified_hypotheses>`), chưa dùng để thanh toán.
-4. Chỉ sau khi đã có mã tem mới **mở Hộp khoá đồng**, xoay 3 bánh số theo tổ hợp (chữ số ngăn thẻ + hai chữ số cuối của mã tem) rồi bấm nút mở chốt **một lần**. Mã tem chỉ thành dữ kiện bền sau khi trang xác nhận mở khóa thành công.
+4. Chỉ sau khi đã có mã tem mới **mở Hộp khoá đồng**. Khi hộp đã mở và thấy các bánh số, gửi **một** hành động `{"type": "set_lock_wheels", "code": "<3 chữ số>"}` với tổ hợp = chữ số ngăn thẻ + hai chữ số cuối của mã tem (hạ tầng xoay đủ 3 bánh trong cùng bước, không bấm từng bánh 7–9 lần), rồi bấm nút mở chốt **một lần**. Mã tem chỉ thành dữ kiện bền sau khi trang xác nhận mở khóa thành công.
 5. Không chọn mù khi kệ chưa hiện ảnh; không mở Hộp khoá đồng khi chưa đọc mã tem; không bấm mở chốt nhiều lần với mã đoán mò.
 
 ## [CONTEXT: khi_ap]

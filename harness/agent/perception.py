@@ -19,6 +19,15 @@ def _opacity(item: dict[str, Any]) -> float:
         return 1.0
 
 
+def _bounded_text(text: str, limit: int = MAX_SNAPSHOT_CHARS) -> str:
+    """Giới hạn `text` nhưng GIỮ CẢ ĐẦU VÀ CUỐI trang (nội dung cận cảnh/hộp thoại nằm ở cuối DOM)."""
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.62)
+    tail = limit - head
+    return f"{text[:head].rstrip()}\n… (phần giữa đã lược bớt) …\n{text[-tail:].lstrip()}"
+
+
 def _capture(page: Any, snap_id: str) -> dict[str, Any]:
     """Chờ tín hiệu ổn định thật (MutationObserver + aria-busy + fetch) rồi chụp DOM thô."""
     wait_dom_settled(page)
@@ -68,7 +77,7 @@ def observe_page(page: Any, seq: int) -> Snapshot:
             "fingerprint": f'{it["role"]}|{it["accessible_name"]}|{it["region"]}',
         })
 
-    text = str(raw.get("text") or "")[:MAX_SNAPSHOT_CHARS]
+    text = _bounded_text(str(raw.get("text") or ""))
     return {
         "snapshot_id": snap_id,
         "refs": refs,
